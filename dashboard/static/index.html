@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LogSentinel — Real-Time Anomaly Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --border: #1f2937;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #38bdf8;
+      --danger: #ef4444;
+      --warn: #f59e0b;
+      --ok: #10b981;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: system-ui, -apple-system, sans-serif; }
+    body { background: var(--bg); color: var(--text); padding: 24px; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 24px; }
+    header h1 { font-size: 1.5rem; letter-spacing: -0.02em; }
+    .badge { padding: 6px 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; background: #064e3b; color: #34d399; }
+    .badge.offline { background: #7f1d1d; color: #fca5a5; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 24px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 18px; }
+    .card .label { color: var(--muted); font-size: 0.85rem; margin-bottom: 8px; }
+    .card .value { font-size: 1.8rem; font-weight: 700; }
+    .layout { display: grid; grid-template-columns: 1.4fr 1fr; gap: 16px; }
+    @media (max-width: 900px) { .layout { grid-template-columns: 1fr; } }
+    .alerts-list { max-height: 360px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+    .alert-item { background: #1f1419; border-left: 4px solid var(--danger); padding: 12px; border-radius: 8px; font-size: 0.88rem; }
+    .alert-item.WARNING { background: #1f1b12; border-left-color: var(--warn); }
+    .alert-meta { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.78rem; margin-bottom: 4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>LogSentinel <span style="color:var(--accent)">Live Monitor</span></h1>
+    <div id="status" class="badge">Connecting...</div>
+  </header>
+
+  <section class="grid">
+    <div class="card">
+      <div class="label">Total Logs in Stream</div>
+      <div class="value" id="totalLogs">0</div>
+    </div>
+    <div class="card">
+      <div class="label">Current Throughput</div>
+      <div class="value" id="logsPerSec">0 /s</div>
+    </div>
+    <div class="card">
+      <div class="label">Total Anomalies Detected</div>
+      <div class="value" style="color:var(--danger)" id="alertCount">0</div>
+    </div>
+  </section>
+
+  <section class="layout">
+    <div class="card">
+      <div class="label">Real-Time Log Throughput (logs/sec)</div>
+      <canvas id="trafficChart" height="140"></canvas>
+    </div>
+    <div class="card">
+      <div class="label">Live Anomaly Alerts (Isolation Forest)</div>
+      <div id="alerts" class="alerts-list">
+        <div style="color:var(--muted); font-size:0.85rem;">Waiting for anomalies...</div>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    const totalLogsEl = document.getElementById("totalLogs");
+    const logsPerSecEl = document.getElementById("logsPerSec");
+    const alertCountEl = document.getElementById("alertCount");
+    const alertsEl = document.getElementById("alerts");
+    const statusEl = document.getElementById("status");
+    let alertCount = 0;
+
+    const ctx = document.getElementById("trafficChart").getContext("2d");
+    const chartData = {
+      labels: [],
+      datasets: [{
+        label: "Logs / sec",
+        data: [],
+        borderColor: "#38bdf8",
+        backgroundColor: "rgba(56, 189, 248, 0.15)",
+        fill: true,
+        tension: 0.35
+      }]
+    };
+    const chart = new Chart(ctx, {
+      type: "line",
+      data: chartData,
+      options: {
+        responsive: true,
+        animation: false,
+        scales: {
+          y: { beginAtZero: true, grid: { color: "#1f2937" }, ticks: { color: "#9ca3af" } },
+          x: { grid: { display: false }, ticks: { color: "#9ca3af", maxTicksLimit: 8 } }
+        },
+        plugins: { legend: { display: false } }
+      }
+    });
+
+    function addAlert(alert, prepend = true) {
+      if (alertCount === 0) alertsEl.innerHTML = "";
+      alertCount++;
+      alertCountEl.textContent = alertCount;
+
+      const div = document.createElement("div");
+      div.className = `alert-item ${alert.severity}`;
+      const time = new Date(alert.timestamp).toLocaleTimeString();
+      div.innerHTML = `
+        <div class="alert-meta">
+          <strong>${alert.severity} (score: ${alert.anomaly_score})</strong>
+          <span>${time}</span>
+        </div>
+        <div>${alert.reason}</div>
+      `;
+      if (prepend) alertsEl.prepend(div);
+      else alertsEl.appendChild(div);
+    }
+
+    fetch("/api/history")
+      .then(r => r.json())
+      .then(d => {
+        totalLogsEl.textContent = d.total_logs.toLocaleString();
+        d.alerts.forEach(a => addAlert(a, false));
+      });
+
+    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${protocol}//${location.host}/ws`);
+    ws.onopen = () => {
+      statusEl.textContent = "LIVE";
+      statusEl.classList.remove("offline");
+    };
+    ws.onclose = () => {
+      statusEl.textContent = "DISCONNECTED";
+      statusEl.classList.add("offline");
+    };
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.type === "stats") {
+        totalLogsEl.textContent = msg.data.total_logs.toLocaleString();
+        logsPerSecEl.textContent = `${msg.data.logs_per_sec} /s`;
+        const now = new Date().toLocaleTimeString();
+        chartData.labels.push(now);
+        chartData.datasets[0].data.push(msg.data.logs_per_sec);
+        if (chartData.labels.length > 30) {
+          chartData.labels.shift();
+          chartData.datasets[0].data.shift();
+        }
+        chart.update();
+      } else if (msg.type === "alert") {
+        addAlert(msg.data, true);
+      }
+    };
+  </script>
+</body>
+</html>

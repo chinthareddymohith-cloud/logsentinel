@@ -1,0 +1,58 @@
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: logsentinel-redis
+    ports:
+      - "6379:6379"
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  ingestion:
+    build: ./ingestion
+    container_name: logsentinel-ingestion
+    ports:
+      - "8000:8000"
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - STREAM_NAME=logs:stream
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  detector:
+    build: ./detector
+    container_name: logsentinel-detector
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - STREAM_NAME=logs:stream
+      - ALERT_CHANNEL=alerts:channel
+      - ALERT_HISTORY_KEY=alerts:history
+      - WINDOW_SECONDS=1.0
+      - WARMUP_WINDOWS=12
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  dashboard:
+    build: ./dashboard
+    container_name: logsentinel-dashboard
+    ports:
+      - "8080:8080"
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - STREAM_NAME=logs:stream
+      - ALERT_CHANNEL=alerts:channel
+      - ALERT_HISTORY_KEY=alerts:history
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
